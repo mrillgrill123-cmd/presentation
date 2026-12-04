@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Three.js 立方体镶嵌按钮 Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #090d16;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #app { width: 100%; height: 100%; }
+    .hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 10;
+      color: #e2e8f0;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      backdrop-filter: blur(8px);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      background: rgba(250, 204, 21, 0.95);
+      color: #0f172a;
+      font-weight: 700;
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 14px;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <div class="hud">
+    <div><strong>操作：</strong>拖拽旋转视角 · 滚轮缩放 · 悬停/点击面上按钮</div>
+    <div id="status">当前悬停：无</div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const container = document.getElementById('app');
+    const statusEl = document.getElementById('status');
+    const toastEl = document.getElementById('toast');
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1500);
+    }
+
+    // 1. 场景、相机、渲染器
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x090d16);
+
+    const camera = new THREE.PerspectiveCamera(
+      45,
+      container.clientWidth / container.clientHeight,
+      0.1,
+      100
+    );
+    camera.position.set(3.2, 2.4, 3.8);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    // 2. 灯光与立方体骨架
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.1);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(5, 8, 6);
+    scene.add(dirLight);
+
+    const cubeSize = 2;
+    const cubeGroup = new THREE.Group();
+    scene.add(cubeGroup);
+
+    const cubeGeo = new THREE.BoxGeometry(cubeSize, cubeSize, cubeSize);
+    const cubeMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.45,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const cubeMesh = new THREE.Mesh(cubeGeo, cubeMat);
+    cubeGroup.add(cubeMesh);
+
+    const edgesGeo = new THREE.EdgesGeometry(cubeGeo);
+    const edgesLine = new THREE.LineSegments(
+      edgesGeo,
+      new THREE.LineBasicMaterial({ color: 0x38bdf8 })
+    );
+    cubeGroup.add(edgesLine);
+
+    // 3. 按钮贴图与网格生成函数
+    function createButtonTexture(text, rendererInstance) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.95)';
+      ctx.lineWidth = 8;
+
+      ctx.beginPath();
+      ctx.roundRect(12, 12, canvas.width - 24, canvas.height - 24, 36);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = 'bold 54px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      if (rendererInstance) {
+        texture.anisotropy = rendererInstance.capabilities.getMaxAnisotropy();
+      }
+      return texture;
+    }
+
+    function createFaceButtons({ faceSize, items, cols = 2, rendererInstance }) {
+      const faceGroup = new THREE.Group();
+      const buttons = [];
+
+      const rows = Math.ceil(items.length / cols);
+      const padding = faceSize * 0.14;
+      const usableW = faceSize - padding * 2;
+      const usableH = faceSize - padding * 2;
+      const gap = faceSize * 0.06;
+
+      const btnW = (usableW - gap * (cols - 1)) / cols;
+      const btnH = Math.min(btnW * 0.45, (usableH - gap * (rows - 1)) / rows);
+
+      items.forEach((item, index) => {
+        const r = Math.floor(index / cols);
+        const c = index % cols;
+        const itemsInRow = r === rows - 1 ? items.length - r * cols : cols;
+
+        const x = (c - (itemsInRow - 1) / 2) * (btnW + gap);
+        const y = ((rows - 1) / 2 - r) * (btnH + gap);
+
+        const texture = createButtonTexture(item.label, rendererInstance);
+        const geo = new THREE.PlaneGeometry(btnW, btnH);
+        const mat = new THREE.MeshBasicMaterial({
+          map: texture,
+          transparent: true,
+          depthWrite: false,
+        });
+
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(x, y, 0.005);
+        mesh.userData = {
+          isCubeButton: true,
+          id: item.id,
+          label: item.label,
+          baseZ: 0.005,
+          hoverZ: 0.045,
+          targetZ: 0.005,
+        };
+
+        faceGroup.add(mesh);
+        buttons.push(mesh);
+      });
+
+      return { faceGroup, buttons };
+    }
+
+    // 4. 在指定面上挂载按钮组
+    const allButtons = [];
+
+    // 前面（+Z）
+    const front = createFaceButtons({
+      faceSize: cubeSize,
+      cols: 2,
+      rendererInstance: renderer,
+      items: [
+        { id: 'portal-a', label: '入口 A' },
+        { id: 'portal-b', label: '入口 B' },
+        { id: 'portal-c', label: '入口 C' },
+        { id: 'portal-d', label: '入口 D' },
+      ],
+    });
+    front.faceGroup.position.set(0, 0, cubeSize / 2);
+    cubeGroup.add(front.faceGroup);
+    allButtons.push(...front.buttons);
+
+    // 右面（+X）
+    const right = createFaceButtons({
+      faceSize: cubeSize,
+      cols: 1,
+      rendererInstance: renderer,
+      items: [
+        { id: 'side-1', label: '视图 1' },
+        { id: 'side-2', label: '视图 2' },
+      ],
+    });
+    right.faceGroup.position.set(cubeSize / 2, 0, 0);
+    right.faceGroup.rotation.y = Math.PI / 2;
+    cubeGroup.add(right.faceGroup);
+    allButtons.push(...right.buttons);
+
+    // 5. 射线检测：悬停与点击（含背面朝向过滤）
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let hoveredBtn = null;
+    let pointerDownPos = { x: 0, y: 0 };
+
+    function updatePointer(e) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    }
+
+    function isButtonFacingCamera(btn) {
+      const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(
+        btn.getWorldQuaternion(new THREE.Quaternion())
+      );
+      const btnWorldPos = btn.getWorldPosition(new THREE.Vector3());
+      const toCam = camera.position.clone().sub(btnWorldPos).normalize();
+      return normal.dot(toCam) > 0.1;
+    }
+
+    renderer.domElement.addEventListener('pointermove', (e) => {
+      updatePointer(e);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(allButtons, false);
+      const validHit = hits.find((h) => isButtonFacingCamera(h.object));
+
+      const nextHovered = validHit ? validHit.object : null;
+      if (hoveredBtn !== nextHovered) {
+        if (hoveredBtn) hoveredBtn.userData.targetZ = hoveredBtn.userData.baseZ;
+        hoveredBtn = nextHovered;
+        if (hoveredBtn) {
+          hoveredBtn.userData.targetZ = hoveredBtn.userData.hoverZ;
+          renderer.domElement.style.cursor = 'pointer';
+          statusEl.textContent = `当前悬停：${hoveredBtn.userData.label} (${hoveredBtn.userData.id})`;
+        } else {
+          renderer.domElement.style.cursor = 'grab';
+          statusEl.textContent = '当前悬停：无';
+        }
+      }
+    });
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    });
+
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      // 位移很小才视为点击，避免拖拽旋转视角时误触发
+      if (moveDist > 5) return;
+
+      updatePointer(e);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(allButtons, false);
+      const validHit = hits.find((h) => isButtonFacingCamera(h.object));
+      if (validHit) {
+        const { id, label } = validHit.object.userData;
+        validHit.object.position.z = validHit.object.userData.baseZ - 0.01;
+        showToast(`点击了：${label} [${id}]`);
+      }
+    });
+
+    // 6. 自适应窗口与动画循环
+    window.addEventListener('resize', () => {
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(container.clientWidth, container.clientHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      for (const btn of allButtons) {
+        btn.position.z = THREE.MathUtils.lerp(
+          btn.position.z,
+          btn.userData.targetZ,
+          0.22
+        );
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>
